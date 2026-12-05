@@ -1,21 +1,38 @@
 services:
+    nginx:
+        image: nginx:alpine
+        container_name: nginx
+        restart: unless-stopped
+        ports:
+            - "8080:80"
+        volumes:
+            - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro 
+        networks:
+            - frontend-network
+        depends_on:
+            frontend:
+                condition: service_started
+            backend:
+                condition: service_healthy 
+
     frontend:
         build: ./frontend
         container_name: frontend
         restart: unless-stopped
         networks:
             - frontend-network
-        ports:
-            - "8080:8080"
+        expose:
+            - "8080"
         depends_on:
             backend:
                 condition: service_healthy
 
     backend:
         image: node:26
-        container_name: backend
         restart: unless-stopped
         working_dir: /app
+        expose:
+            - "3000"
         networks:
             - frontend-network
             - backend-network
