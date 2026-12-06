@@ -1,12 +1,29 @@
+CREATE TABLE Users (
+    UserID int PRIMARY KEY AUTO_INCREMENT,
+    Username varchar(50) NOT NULL UNIQUE,
+    CreatedAt timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UpdatedAt timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    IsDeleted boolean NOT NULL DEFAULT FALSE,
+    DeletedAt timestamp NULL DEFAULT NULL
+) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
 CREATE TABLE Recipes (
     RecipeID int PRIMARY KEY AUTO_INCREMENT, 
     Title varchar(255) NOT NULL, 
-    FileName varchar(255) NOT NULL
+    FileName varchar(255) NOT NULL,
+    CreatedAt timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UpdatedAt timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    IsDeleted boolean NOT NULL DEFAULT FALSE,
+    DeletedAt timestamp NULL DEFAULT NULL
 ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 CREATE TABLE Ingredients (
     IngredientID int PRIMARY KEY AUTO_INCREMENT,
-    Name varchar(100) NOT NULL UNIQUE
+    Name varchar(100) NOT NULL UNIQUE,
+    CreatedAt timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UpdatedAt timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    IsDeleted boolean NOT NULL DEFAULT FALSE,
+    DeletedAt timestamp NULL DEFAULT NULL
 ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 CREATE TABLE RecipeIngredients (
@@ -16,13 +33,21 @@ CREATE TABLE RecipeIngredients (
     Unit varchar(50),
     PRIMARY KEY (RecipeID, IngredientID),
     FOREIGN KEY (RecipeID) REFERENCES Recipes(RecipeID) ON DELETE CASCADE,
-    FOREIGN KEY (IngredientID) REFERENCES Ingredients(IngredientID) ON DELETE CASCADE
+    FOREIGN KEY (IngredientID) REFERENCES Ingredients(IngredientID) ON DELETE CASCADE,
+    CreatedAt timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UpdatedAt timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    IsDeleted boolean NOT NULL DEFAULT FALSE,
+    DeletedAt timestamp NULL DEFAULT NULL
 ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 CREATE TABLE ShoppingLists (
     ShoppingListID int PRIMARY KEY AUTO_INCREMENT,
     SessionKey varchar(64) NOT NULL UNIQUE,
-    Name varchar(255) NOT NULL DEFAULT 'Lista zakupów'
+    Name varchar(255) NOT NULL DEFAULT 'Lista zakupów',
+    CreatedAt timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UpdatedAt timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    IsDeleted boolean NOT NULL DEFAULT FALSE,
+    DeletedAt timestamp NULL DEFAULT NULL
 ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 CREATE TABLE ShoppingListItems (
@@ -33,7 +58,11 @@ CREATE TABLE ShoppingListItems (
     Unit varchar(50),
     IsChecked BOOLEAN DEFAULT FALSE,
     FOREIGN KEY (ShoppingListID) REFERENCES ShoppingLists(ShoppingListID) ON DELETE CASCADE,
-    FOREIGN KEY (IngredientID) REFERENCES Ingredients(IngredientID) ON DELETE CASCADE
+    FOREIGN KEY (IngredientID) REFERENCES Ingredients(IngredientID) ON DELETE CASCADE,
+    CreatedAt timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UpdatedAt timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    IsDeleted boolean NOT NULL DEFAULT FALSE,
+    DeletedAt timestamp NULL DEFAULT NULL
 ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 CREATE TABLE Alerts (
@@ -44,6 +73,24 @@ CREATE TABLE Alerts (
     EventCount int NOT NULL,
     CreatedAt timestamp DEFAULT CURRENT_TIMESTAMP
 ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+CREATE TABLE RecordHistory (
+    HistoryID bigint PRIMARY KEY AUTO_INCREMENT,
+    EntityType varchar(50) NOT NULL,
+    EntityID varchar(100) NOT NULL,
+    Action enum('INSERT', 'UPDATE', 'DELETE') NOT NULL,
+    ChangedBy varchar(100) NOT NULL DEFAULT 'system',
+    ChangedByUserID int NULL,
+    ChangedAt timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    OldData json NULL,
+    NewData json NULL,
+    CONSTRAINT fk_RecordHistory_User FOREIGN KEY (ChangedByUserID)
+        REFERENCES Users(UserID) ON DELETE SET NULL,
+    INDEX idx_entity_history (EntityType, EntityID, ChangedAt),
+    INDEX idx_changed_at (ChangedAt),
+    INDEX idx_changed_by (ChangedBy)
+) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
 
 
 INSERT INTO Recipes (Title, FileName) VALUES
