@@ -44,6 +44,14 @@ CREATE TABLE ShoppingListItems (
     FOREIGN KEY (IngredientID) REFERENCES Ingredients(IngredientID) ON DELETE CASCADE
 ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
+CREATE TABLE Alerts (
+    AlertID int PRIMARY KEY AUTO_INCREMENT,
+    RuleName varchar(100) NOT NULL,
+    Severity varchar(20) NOT NULL DEFAULT 'warning',
+    Message varchar(255) NOT NULL,
+    EventCount int NOT NULL,
+    CreatedAt timestamp DEFAULT CURRENT_TIMESTAMP
+) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 INSERT INTO Users (Username, Name, Surname) VALUES
 ('jkowalski', 'Jan', 'Kowalski'),

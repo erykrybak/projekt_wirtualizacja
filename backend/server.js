@@ -27,6 +27,75 @@ const recipeEventsTotal = new promClient.Counter({
     labelNames: ["action", "result"],
 });
 
+const alertsTriggeredTotal = new promClient.Counter({
+    name: "alerts_triggered_total",
+    help: "Liczba wyzwolonych alertów zapisanych w bazie",
+    labelNames: ["rule", "severity"],
+});
+
+const EVENT_WINDOW_MS = 60 * 1000;
+const ALERT_COOLDOWN_MS = 30 * 1000;
+const eventStream = [];
+const lastAlertTimestamp = {};
+
+const triggerAlert = (ruleName, severity, message, eventCount) => {
+    const now = Date.now();
+    if (
+        lastAlertTimestamp[ruleName] &&
+        now - lastAlertTimestamp[ruleName] < ALERT_COOLDOWN_MS
+    ) {
+        return;
+    }
+    lastAlertTimestamp[ruleName] = now;
+    alertsTriggeredTotal.inc({ rule: ruleName, severity });
+
+    pool.query(
+        "INSERT INTO Alerts (RuleName, Severity, Message, EventCount) VALUES (?, ?, ?, ?)",
+        [ruleName, severity, message, eventCount],
+        (err) => {
+            if (err) console.error("Błąd zapisu alertu:", err.message);
+        },
+    );
+};
+
+const recordEvent = (action, result) => {
+    recipeEventsTotal.inc({ action, result });
+
+    const now = Date.now();
+    eventStream.push({ action, result, timestamp: now });
+
+    while (
+        eventStream.length > 0 &&
+        now - eventStream[0].timestamp > EVENT_WINDOW_MS
+    ) {
+        eventStream.shift();
+    }
+
+    const recentDeletes = eventStream.filter(
+        (e) => e.action === "delete",
+    ).length;
+    if (recentDeletes >= 3) {
+        triggerAlert(
+            "MASS_DELETE",
+            "critical",
+            `Wykryto serię usuwania przepisów (${recentDeletes} prób w ciągu 60s)`,
+            recentDeletes,
+        );
+    }
+
+    const recentValidationErrors = eventStream.filter(
+        (e) => e.result === "validation_error",
+    ).length;
+    if (recentValidationErrors >= 3) {
+        triggerAlert(
+            "VALIDATION_SPIKE",
+            "warning",
+            `Przekroczono próg błędów walidacji (${recentValidationErrors} w ciągu 60s)`,
+            recentValidationErrors,
+        );
+    }
+};
+
 const normalizeRoute = (rawUrl) => {
     const pathname = (rawUrl || "").split("?")[0];
     if (pathname === "/health" || pathname === "/metrics") return pathname;
@@ -193,10 +262,7 @@ const server = http.createServer((req, res) => {
                 const data = JSON.parse(body);
 
                 if (!isValidRecipe(data)) {
-                    recipeEventsTotal.inc({
-                        action: "create",
-                        result: "validation_error",
-                    });
+                    recordEvent("create", "validation_error");
                     return sendJSON(res, 400, {
                         error: "Pola 'Title' i 'FileName' muszą być niepustymi tekstami (max 255 znaków)",
                     });
@@ -208,10 +274,7 @@ const server = http.createServer((req, res) => {
 
                 fs.writeFile(filePath, data.Content, "utf8", (writeErr) => {
                     if (writeErr) {
-                        recipeEventsTotal.inc({
-                            action: "create",
-                            result: "db_error",
-                        });
+                        recordEvent("create", "db_error");
                         return sendJSON(res, 500, {
                             error: "Nie udało się zapisać pliku przepisu",
                         });
@@ -223,19 +286,13 @@ const server = http.createServer((req, res) => {
                         (err, result) => {
                             if (err) {
                                 fs.unlink(filePath, () => {});
-                                recipeEventsTotal.inc({
-                                    action: "create",
-                                    result: "db_error",
-                                });
+                                recordEvent("create", "db_error");
                                 return sendJSON(res, 500, {
                                     error: "Błąd bazy danych",
                                 });
                             }
 
-                            recipeEventsTotal.inc({
-                                action: "create",
-                                result: "success",
-                            });
+                            recordEvent("create", "success");
                             return sendJSON(res, 201, {
                                 message: "Utworzono przepis i plik Markdown",
                                 id: result.insertId,
@@ -244,10 +301,7 @@ const server = http.createServer((req, res) => {
                     );
                 });
             } catch (e) {
-                recipeEventsTotal.inc({
-                    action: "create",
-                    result: "validation_error",
-                });
+                recordEvent("create", "validation_error");
                 return sendJSON(res, 400, {
                     error: "Nieprawidłowy format JSON",
                 });
@@ -264,17 +318,11 @@ const server = http.createServer((req, res) => {
             [id],
             (selectErr, rows) => {
                 if (selectErr) {
-                    recipeEventsTotal.inc({
-                        action: "delete",
-                        result: "error",
-                    });
+                    recordEvent("delete", "error");
                     return sendJSON(res, 500, { error: "Błąd bazy danych" });
                 }
                 if (rows.length === 0) {
-                    recipeEventsTotal.inc({
-                        action: "delete",
-                        result: "error",
-                    });
+                    recordEvent("delete", "error");
                     return sendJSON(res, 404, {
                         error: "Nie znaleziono przepisu do usunięcia",
                     });
@@ -288,19 +336,13 @@ const server = http.createServer((req, res) => {
                     [id],
                     (delErr, result) => {
                         if (delErr) {
-                            recipeEventsTotal.inc({
-                                action: "delete",
-                                result: "error",
-                            });
+                            recordEvent("delete", "error");
                             return sendJSON(res, 500, {
                                 error: "Błąd bazy danych",
                             });
                         }
                         if (result.affectedRows === 0) {
-                            recipeEventsTotal.inc({
-                                action: "delete",
-                                result: "error",
-                            });
+                            recordEvent("delete", "error");
                             return sendJSON(res, 404, {
                                 error: "Nie znaleziono przepisu do usunięcia",
                             });
@@ -310,10 +352,7 @@ const server = http.createServer((req, res) => {
                             fs.unlink(filePath, () => {});
                         }
 
-                        recipeEventsTotal.inc({
-                            action: "delete",
-                            result: "success",
-                        });
+                        recordEvent("delete", "success");
                         return sendJSON(res, 200, {
                             message: "Przepis został usunięty",
                         });
