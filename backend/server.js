@@ -2,8 +2,6 @@ const http = require("http");
 const mysql = require("mysql2");
 const crypto = require("crypto");
 
-const fs = require("fs");
-const path = require("path");
 const md = require("markdown-it")();
 
 const promClient = require("prom-client");
@@ -158,8 +156,6 @@ const cacheDel = async (...keys) => {
     } catch {}
 };
 
-const RECIPES_DIR = path.join(__dirname, "recipes");
-
 const isNonEmptyString = (value) =>
     typeof value === "string" &&
     value.trim().length > 0 &&
@@ -203,7 +199,8 @@ const isValidRecipe = (data) =>
     data !== null &&
     typeof data === "object" &&
     isNonEmptyString(data.Title) &&
-    isNonEmptyString(data.FileName);
+    typeof data.Content === "string" &&
+    data.Content.trim().length > 0;
 
 const escapeHtml = (str) =>
     String(str)
@@ -440,7 +437,7 @@ const server = http.createServer((req, res) => {
             }
 
             pool.query(
-                "SELECT RecipeID, Title, FileName FROM Recipes WHERE RecipeID = ?",
+                "SELECT RecipeID, Title, Content FROM Recipes WHERE RecipeID = ?",
                 [id],
                 (err, results) => {
                     if (err)
@@ -455,59 +452,48 @@ const server = http.createServer((req, res) => {
                     }
 
                     const recipe = results[0];
-                    const safeFileName = path.basename(recipe.FileName);
-                    const filePath = path.join(RECIPES_DIR, safeFileName);
 
-                    fs.readFile(filePath, "utf8", (fileErr, content) => {
-                        if (fileErr) {
-                            return sendJSON(res, 404, {
-                                error: "Nie znaleziono pliku przepisu",
-                            });
-                        }
-
-                        pool.query(
-                            `SELECT i.Name, ri.Quantity, ri.Unit
+                    pool.query(
+                        `SELECT i.Name, ri.Quantity, ri.Unit
                          FROM RecipeIngredients ri
                          JOIN Ingredients i ON ri.IngredientID = i.IngredientID
                          WHERE ri.RecipeID = ?
                          ORDER BY i.Name ASC`,
-                            [id],
-                            (ingErr, ingredients) => {
-                                if (ingErr) {
-                                    return sendJSON(res, 500, {
-                                        error: "Błąd bazy danych",
-                                    });
-                                }
+                        [id],
+                        (ingErr, ingredients) => {
+                            if (ingErr) {
+                                return sendJSON(res, 500, {
+                                    error: "Błąd bazy danych",
+                                });
+                            }
 
-                                const ingredientsHtml =
-                                    ingredients.length > 0
-                                        ? `<h2>Składniki</h2><ul>${ingredients
-                                              .map((ing) => {
-                                                  const qtyText =
-                                                      formatQuantity(
-                                                          ing.Quantity,
-                                                      );
-                                                  const unitPart = ing.Unit
-                                                      ? ` ${ing.Unit}`
-                                                      : "";
-                                                  const amount = qtyText
-                                                      ? `<strong>${escapeHtml(qtyText)}${escapeHtml(unitPart)}</strong> — `
-                                                      : "";
-                                                  return `<li>${amount}${escapeHtml(ing.Name)}</li>`;
-                                              })
-                                              .join("")}</ul>`
-                                        : "<p><em>Brak przypisanych składników w bazie.</em></p>";
-                                const payload = {
-                                    RecipeID: recipe.RecipeID,
-                                    Title: recipe.Title,
-                                    html: `${ingredientsHtml}${md.render(content)}`,
-                                };
+                            const ingredientsHtml =
+                                ingredients.length > 0
+                                    ? `<h2>Składniki</h2><ul>${ingredients
+                                          .map((ing) => {
+                                              const qtyText = formatQuantity(
+                                                  ing.Quantity,
+                                              );
+                                              const unitPart = ing.Unit
+                                                  ? ` ${ing.Unit}`
+                                                  : "";
+                                              const amount = qtyText
+                                                  ? `<strong>${escapeHtml(qtyText)}${escapeHtml(unitPart)}</strong> — `
+                                                  : "";
+                                              return `<li>${amount}${escapeHtml(ing.Name)}</li>`;
+                                          })
+                                          .join("")}</ul>`
+                                    : "<p><em>Brak przypisanych składników w bazie.</em></p>";
+                            const payload = {
+                                RecipeID: recipe.RecipeID,
+                                Title: recipe.Title,
+                                html: `${ingredientsHtml}${md.render(recipe.Content || "")}`,
+                            };
 
-                                cacheSet(detailKey, payload);
-                                return sendJSON(res, 200, payload);
-                            },
-                        );
-                    });
+                            cacheSet(detailKey, payload);
+                            return sendJSON(res, 200, payload);
+                        },
+                    );
                 },
             );
         });
@@ -524,7 +510,7 @@ const server = http.createServer((req, res) => {
                 if (!isValidRecipe(data)) {
                     recordEvent("create", "validation_error");
                     return sendJSON(res, 400, {
-                        error: "Pola 'Title' i 'FileName' muszą być niepustymi tekstami (max 255 znaków)",
+                        error: "Pola 'Title' (max 255 znaków) i 'Content' muszą być niepustymi tekstami",
                     });
                 }
 
@@ -539,60 +525,46 @@ const server = http.createServer((req, res) => {
                 }
 
                 const title = data.Title.trim();
-                const safeFileName = path.basename(data.FileName.trim());
-                const filePath = path.join(RECIPES_DIR, safeFileName);
-                const contentToWrite =
-                    typeof data.Content === "string" ? data.Content : "";
+                const contentToWrite = data.Content.trim();
 
-                fs.writeFile(filePath, contentToWrite, "utf8", (writeErr) => {
-                    if (writeErr) {
-                        recordEvent("create", "db_error");
-                        return sendJSON(res, 500, {
-                            error: "Nie udało się zapisać pliku przepisu",
-                        });
-                    }
+                pool.query(
+                    "INSERT INTO Recipes (Title, Content) VALUES (?, ?)",
+                    [title, contentToWrite],
+                    (err, result) => {
+                        if (err) {
+                            recordEvent("create", "db_error");
+                            return sendJSON(res, 500, {
+                                error: "Błąd bazy danych",
+                            });
+                        }
 
-                    pool.query(
-                        "INSERT INTO Recipes (Title, FileName) VALUES (?, ?)",
-                        [title, safeFileName],
-                        (err, result) => {
-                            if (err) {
-                                fs.unlink(filePath, () => {});
-                                recordEvent("create", "db_error");
-                                return sendJSON(res, 500, {
-                                    error: "Błąd bazy danych",
-                                });
-                            }
-
-                            const recipeId = result.insertId;
-                            saveRecipeIngredients(
-                                recipeId,
-                                parsedIngredients.items,
-                                (ingErr) => {
-                                    if (ingErr) {
-                                        pool.query(
-                                            "DELETE FROM Recipes WHERE RecipeID = ?",
-                                            [recipeId],
-                                            () => {},
-                                        );
-                                        fs.unlink(filePath, () => {});
-                                        recordEvent("create", "db_error");
-                                        return sendJSON(res, 500, {
-                                            error: "Nie udało się zapisać składników przepisu",
-                                        });
-                                    }
-                                    cacheDel(RECIPES_LIST_CACHE_KEY);
-                                    recordEvent("create", "success");
-                                    return sendJSON(res, 201, {
-                                        message:
-                                            "Utworzono przepis wraz ze składnikami",
-                                        id: recipeId,
+                        const recipeId = result.insertId;
+                        saveRecipeIngredients(
+                            recipeId,
+                            parsedIngredients.items,
+                            (ingErr) => {
+                                if (ingErr) {
+                                    pool.query(
+                                        "DELETE FROM Recipes WHERE RecipeID = ?",
+                                        [recipeId],
+                                        () => {},
+                                    );
+                                    recordEvent("create", "db_error");
+                                    return sendJSON(res, 500, {
+                                        error: "Nie udało się zapisać składników przepisu",
                                     });
-                                },
-                            );
-                        },
-                    );
-                });
+                                }
+                                cacheDel(RECIPES_LIST_CACHE_KEY);
+                                recordEvent("create", "success");
+                                return sendJSON(res, 201, {
+                                    message:
+                                        "Utworzono przepis wraz ze składnikami",
+                                    id: recipeId,
+                                });
+                            },
+                        );
+                    },
+                );
             } catch (e) {
                 recordEvent("create", "validation_error");
                 return sendJSON(res, 400, {
@@ -602,57 +574,32 @@ const server = http.createServer((req, res) => {
         });
         return;
     }
+
     if (req.url.match(recipeRouteRegex) && req.method === "DELETE") {
         const id = req.url.match(recipeRouteRegex)[1];
 
         pool.query(
-            "SELECT FileName FROM Recipes WHERE RecipeID = ?",
+            "DELETE FROM Recipes WHERE RecipeID = ?",
             [id],
-            (selectErr, rows) => {
-                if (selectErr) {
+            (delErr, result) => {
+                if (delErr) {
                     recordEvent("delete", "error");
-                    return sendJSON(res, 500, { error: "Błąd bazy danych" });
+                    return sendJSON(res, 500, {
+                        error: "Błąd bazy danych",
+                    });
                 }
-                if (rows.length === 0) {
+                if (result.affectedRows === 0) {
                     recordEvent("delete", "error");
                     return sendJSON(res, 404, {
                         error: "Nie znaleziono przepisu do usunięcia",
                     });
                 }
 
-                const safeFileName = path.basename(rows[0].FileName || "");
-                const filePath = path.join(RECIPES_DIR, safeFileName);
-
-                pool.query(
-                    "DELETE FROM Recipes WHERE RecipeID = ?",
-                    [id],
-                    (delErr, result) => {
-                        if (delErr) {
-                            recordEvent("delete", "error");
-                            return sendJSON(res, 500, {
-                                error: "Błąd bazy danych",
-                            });
-                        }
-                        if (result.affectedRows === 0) {
-                            recordEvent("delete", "error");
-                            return sendJSON(res, 404, {
-                                error: "Nie znaleziono przepisu do usunięcia",
-                            });
-                        }
-
-                        if (safeFileName.endsWith(".md")) {
-                            fs.unlink(filePath, () => {});
-                        }
-                        cacheDel(
-                            RECIPES_LIST_CACHE_KEY,
-                            recipeDetailCacheKey(id),
-                        );
-                        recordEvent("delete", "success");
-                        return sendJSON(res, 200, {
-                            message: "Przepis został usunięty",
-                        });
-                    },
-                );
+                cacheDel(RECIPES_LIST_CACHE_KEY, recipeDetailCacheKey(id));
+                recordEvent("delete", "success");
+                return sendJSON(res, 200, {
+                    message: "Przepis został usunięty",
+                });
             },
         );
         return;

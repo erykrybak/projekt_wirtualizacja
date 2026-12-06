@@ -37,7 +37,6 @@ def test_get_recipe_by_id_ok_and_404(client, base_url):
 def test_create_get_delete_recipe(client, base_url):
     payload = {
         "Title": "Testowy przepis",
-        "FileName": "test.md",
         "Content": "## Test",
         "Ingredients": [
             {"Name": "a", "Quantity": 2, "Unit": "a"},
@@ -82,7 +81,6 @@ def test_recipe_validation_errors(client, base_url):
         f"{base_url}/api/recipes",
         json={
             "Title": "Tests",
-            "FileName": "a.md",
             "Content": "## Test",
             "Ingredients": [{"Name": "AAA", "Quantity": 0, "Unit": "g"}],
         },

@@ -501,7 +501,6 @@ document
     .addEventListener("submit", function (e) {
         e.preventDefault();
         const Title = document.getElementById("title").value.trim();
-        const FileName = document.getElementById("filename").value.trim();
         const Content = document.getElementById("content").value;
 
         const Ingredients = Array.from(
@@ -519,7 +518,7 @@ document
         fetch("/api/recipes", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ Title, FileName, Content, Ingredients }),
+            body: JSON.stringify({ Title, Content, Ingredients }),
         })
             .then(async (res) => {
                 const data = await res.json();
