@@ -24,6 +24,14 @@
                 <button
                     type="button"
                     class="nav-btn"
+                    id="btn-shopping-list"
+                    onclick="showView('shopping-list-view')"
+                >
+                    Lista zakupów
+                </button>
+                <button
+                    type="button"
+                    class="nav-btn"
                     id="btn-add"
                     onclick="showView('add-recipe-view')"
                 >
@@ -45,16 +53,64 @@
                     >
                         ← Wróć do przepisów
                     </button>
-                    <button
-                        type="button"
-                        class="danger-btn"
-                        id="btn-delete-recipe"
-                    >
-                        Usuń przepis
-                    </button>
+                    <div class="detail-right-actions">
+                        <button
+                            type="button"
+                            class="plus-btn"
+                            id="btn-add-to-list"
+                            title="Dodaj składniki do listy zakupów"
+                            aria-label="Dodaj składniki do listy zakupów"
+                        >
+                            +
+                        </button>
+                        <button
+                            type="button"
+                            class="danger-btn"
+                            id="btn-delete-recipe"
+                        >
+                            Usuń przepis
+                        </button>
+                    </div>
                 </div>
+                <div id="detail-feedback" class="message"></div>
                 <h2 id="detail-title"></h2>
                 <div id="detail-content" class="md-content"></div>
+            </section>
+
+            <section id="shopping-list-view" class="view">
+                <h2>Lista zakupów</h2>
+                <form id="add-shopping-item-form" class="shopping-form">
+                    <input
+                        type="text"
+                        id="item-name"
+                        placeholder="Własna rzecz (np. Chleb, Papier toaletowy)"
+                        required
+                    />
+                    <input
+                        type="number"
+                        step="0.01"
+                        min="0.01"
+                        id="item-qty"
+                        placeholder="Ilość"
+                        value="1"
+                    />
+                    <div class="unit-control">
+                        <select
+                            id="item-unit"
+                            class="unit-select"
+                            aria-label="Jednostka"
+                        ></select>
+                        <input
+                            type="text"
+                            id="item-unit-custom"
+                            class="unit-custom-input hidden"
+                            placeholder="Wpisz jednostkę"
+                        />
+                    </div>
+                    <button type="submit" class="submit-btn">Dodaj</button>
+                </form>
+                <div id="shopping-message" class="message"></div>
+                <ul id="shopping-list-items" class="shopping-list"></ul>
             </section>
 
             <section id="add-recipe-view" class="view">
@@ -65,7 +121,7 @@
                         <input
                             type="text"
                             id="title"
-                            placeholder="np. Szakszuka"
+                            placeholder="np. Jajecznica na maśle"
                             required
                         />
                     </div>
@@ -74,16 +130,34 @@
                         <input
                             type="text"
                             id="filename"
-                            placeholder="np. szakszuka.md"
+                            placeholder="np. jajecznica.md"
                             required
                         />
                     </div>
+
                     <div class="field">
-                        <label for="content">Treść przepisu (Markdown)</label>
+                        <label>Składniki przepisu</label>
+                        <div
+                            id="recipe-ingredients-container"
+                            class="ingredients-builder"
+                        ></div>
+                        <button
+                            type="button"
+                            class="secondary-btn"
+                            id="btn-add-ingredient-row"
+                        >
+                            + Dodaj składnik
+                        </button>
+                    </div>
+
+                    <div class="field">
+                        <label for="content"
+                            >Sposób przygotowania (Markdown)</label
+                        >
                         <textarea
                             id="content"
-                            rows="10"
-                            placeholder="# Szakszuka&#10;&#10;## Składniki&#10;- 3 jajka&#10;- łyżka masła&#10;&#10;## Przygotowanie&#10;1. Roztop masło na patelni..."
+                            rows="8"
+                            placeholder="## Przygotowanie&#10;1. Roztop masło na patelni..."
                             required
                         ></textarea>
                     </div>

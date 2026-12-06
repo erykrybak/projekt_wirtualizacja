@@ -1,10 +1,3 @@
-CREATE TABLE Users (
-    UserID int PRIMARY KEY AUTO_INCREMENT,
-    Username varchar(50) NOT NULL UNIQUE,
-    Name varchar(50),
-    Surname varchar(50)
-) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; 
-
 CREATE TABLE Recipes (
     RecipeID int PRIMARY KEY AUTO_INCREMENT, 
     Title varchar(255) NOT NULL, 
@@ -28,9 +21,8 @@ CREATE TABLE RecipeIngredients (
 
 CREATE TABLE ShoppingLists (
     ShoppingListID int PRIMARY KEY AUTO_INCREMENT,
-    Name varchar(255) NOT NULL DEFAULT 'Lista zakupów',
-    UserID int NOT NULL,
-    CONSTRAINT fk_UserID FOREIGN KEY (UserID) REFERENCES Users(UserID) ON DELETE CASCADE
+    SessionKey varchar(64) NOT NULL UNIQUE,
+    Name varchar(255) NOT NULL DEFAULT 'Lista zakupów'
 ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 CREATE TABLE ShoppingListItems (
@@ -53,9 +45,6 @@ CREATE TABLE Alerts (
     CreatedAt timestamp DEFAULT CURRENT_TIMESTAMP
 ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
-INSERT INTO Users (Username, Name, Surname) VALUES
-('jkowalski', 'Jan', 'Kowalski'),
-('anowak', 'Anna', 'Nowak');
 
 INSERT INTO Recipes (Title, FileName) VALUES
 ('Naleśniki', 'nalesniki.md'),
@@ -131,10 +120,3 @@ INSERT INTO RecipeIngredients (RecipeID, IngredientID, Quantity, Unit) VALUES
 (3, 29, 1, 'szczypta'),
 (3, 30, 1, 'szt'),
 (3, 31, 1, 'szt');
-
-INSERT INTO ShoppingLists (Name, UserID) VALUES
-('Zakupy na weekend', 1);
-
-INSERT INTO ShoppingListItems (ShoppingListID, IngredientID, Quantity, Unit, IsChecked) VALUES
-(1, 1, 250, 'g', FALSE),
-(1, 3, 6, 'szt', TRUE);

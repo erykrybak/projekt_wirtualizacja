@@ -2,13 +2,6 @@
 
 Klasyczne, cienkie naleśniki na słodko lub wytrawnie.
 
-## Składniki
-
-- **250 g** mąki pszennej
-- **500 ml** mleka
-- **2 szt.** jajek
-- szczypta soli i odrobina oleju do smażenia
-
 ## Przygotowanie
 
 1. Wbij jajka do miski, dodaj mleko oraz szczyptę soli i krótko wymieszaj.

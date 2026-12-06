@@ -1,5 +1,6 @@
 const http = require("http");
 const mysql = require("mysql2");
+const crypto = require("crypto");
 
 const fs = require("fs");
 const path = require("path");
@@ -103,6 +104,13 @@ const normalizeRoute = (rawUrl) => {
         return "/";
     if (pathname === "/api/recipes") return "/api/recipes";
     if (/^\/api\/recipes\/\d+$/.test(pathname)) return "/api/recipes/:id";
+    if (pathname === "/api/shopping-list") return "/api/shopping-list";
+    if (/^\/api\/shopping-list\/from-recipe\/\d+$/.test(pathname))
+        return "/api/shopping-list/from-recipe/:id";
+    if (pathname === "/api/shopping-list/items")
+        return "/api/shopping-list/items";
+    if (/^\/api\/shopping-list\/items\/\d+$/.test(pathname))
+        return "/api/shopping-list/items/:id";
     return "/other";
 };
 
@@ -113,28 +121,175 @@ const isNonEmptyString = (value) =>
     value.trim().length > 0 &&
     value.trim().length <= 255;
 
+const parseRecipeIngredients = (rawIngredients) => {
+    if (rawIngredients === undefined) return { valid: true, items: [] };
+    if (!Array.isArray(rawIngredients)) return { valid: false, items: [] };
+
+    const merged = new Map();
+
+    for (const item of rawIngredients) {
+        if (!item || typeof item !== "object") {
+            return { valid: false, items: [] };
+        }
+        const name = typeof item.Name === "string" ? item.Name.trim() : "";
+        const unit =
+            typeof item.Unit === "string" && item.Unit.trim().length > 0
+                ? item.Unit.trim().slice(0, 50)
+                : null;
+        const qty = Number(String(item.Quantity ?? "").replace(",", "."));
+
+        if (!name || name.length > 100 || Number.isNaN(qty) || qty <= 0) {
+            return { valid: false, items: [] };
+        }
+
+        const key = name.toLowerCase();
+        if (merged.has(key)) {
+            const existing = merged.get(key);
+            existing.Quantity += qty;
+            if (!existing.Unit && unit) existing.Unit = unit;
+        } else {
+            merged.set(key, { Name: name, Quantity: qty, Unit: unit });
+        }
+    }
+
+    return { valid: true, items: Array.from(merged.values()) };
+};
+
 const isValidRecipe = (data) =>
     data !== null &&
     typeof data === "object" &&
     isNonEmptyString(data.Title) &&
     isNonEmptyString(data.FileName);
 
-const isValidRecipeFileName = (fileName) => {
-    if (typeof fileName !== "string") return false;
-    const trimmed = fileName.trim();
-    if (!trimmed || trimmed.length > 255) return false;
-    if (trimmed.includes("/") || trimmed.includes("\\")) return false;
-    const base = path.basename(trimmed);
-    return base === trimmed && base.endsWith(".md") && base.length > 3;
+const escapeHtml = (str) =>
+    String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+
+const formatQuantity = (qty) => {
+    const num = Number(qty);
+    if (Number.isNaN(num)) return "";
+    return Number.isInteger(num) ? String(num) : String(num).replace(".", ",");
 };
 
-const isValidRecipePayload = (data) =>
-    data != null &&
-    typeof data === "object" &&
-    isNonEmptyString(data.Title) &&
-    isValidRecipeFileName(data.fileName) &&
-    typeof data.Content === "string" &&
-    data.Content.trim().length > 0;
+const parseCookies = (req) => {
+    const header = req.headers.cookie || "";
+    return Object.fromEntries(
+        header
+            .split(";")
+            .map((part) => part.trim())
+            .filter(Boolean)
+            .map((part) => {
+                const idx = part.indexOf("=");
+                if (idx === -1) return [part, ""];
+                return [
+                    part.slice(0, idx).trim(),
+                    decodeURIComponent(part.slice(idx + 1).trim()),
+                ];
+            }),
+    );
+};
+
+const getOrCreateShoppingList = (req, res, callback) => {
+    const cookies = parseCookies(req);
+    let sessionKey = cookies.shopping_list_key;
+    const isValidKey =
+        typeof sessionKey === "string" &&
+        /^[a-zA-Z0-9_-]{8,64}$/.test(sessionKey);
+
+    if (!isValidKey) {
+        sessionKey = crypto.randomUUID();
+        res.setHeader(
+            "Set-Cookie",
+            `shopping_list_key=${encodeURIComponent(sessionKey)}; Path=/; Max-Age=2592000; SameSite=Lax`,
+        );
+    }
+
+    pool.query(
+        "SELECT ShoppingListID, Name, SessionKey FROM ShoppingLists WHERE SessionKey = ?",
+        [sessionKey],
+        (err, rows) => {
+            if (err) return callback(err);
+            if (rows.length > 0) return callback(null, rows[0]);
+
+            pool.query(
+                "INSERT INTO ShoppingLists (SessionKey, Name) VALUES (?, 'Moja lista zakupów')",
+                [sessionKey],
+                (insErr, result) => {
+                    if (insErr) return callback(insErr);
+                    return callback(null, {
+                        ShoppingListID: result.insertId,
+                        Name: "Moja lista zakupów",
+                        SessionKey: sessionKey,
+                    });
+                },
+            );
+        },
+    );
+};
+
+const readJsonBody = (req, callback) => {
+    let body = "";
+    req.on("data", (chunk) => (body += chunk.toString()));
+    req.on("end", () => {
+        try {
+            callback(null, JSON.parse(body));
+        } catch (e) {
+            callback(e);
+        }
+    });
+};
+
+const saveRecipeIngredients = (recipeId, ingredients, callback) => {
+    if (!ingredients || ingredients.length === 0) {
+        return callback(null);
+    }
+
+    let index = 0;
+    const next = () => {
+        if (index >= ingredients.length) return callback(null);
+        const item = ingredients[index];
+        index += 1;
+
+        pool.query(
+            "INSERT IGNORE INTO Ingredients (Name) VALUES (?)",
+            [item.Name],
+            (insIngErr) => {
+                if (insIngErr) return callback(insIngErr);
+
+                pool.query(
+                    "SELECT IngredientID FROM Ingredients WHERE Name = ?",
+                    [item.Name],
+                    (selErr, rows) => {
+                        if (selErr || rows.length === 0) {
+                            return callback(
+                                selErr || new Error("Brak składnika"),
+                            );
+                        }
+
+                        pool.query(
+                            "INSERT INTO RecipeIngredients (RecipeID, IngredientID, Quantity, Unit) VALUES (?, ?, ?, ?)",
+                            [
+                                recipeId,
+                                rows[0].IngredientID,
+                                item.Quantity,
+                                item.Unit,
+                            ],
+                            (relErr) => {
+                                if (relErr) return callback(relErr);
+                                next();
+                            },
+                        );
+                    },
+                );
+            },
+        );
+    };
+
+    next();
+};
 
 const PORT = process.env.PORT || 3000;
 
@@ -200,6 +355,7 @@ const server = http.createServer((req, res) => {
         });
         return;
     }
+
     if (req.url === "/" || req.url === "/api" || req.url === "/api/") {
         return sendJSON(res, 200, {
             status: "success",
@@ -243,11 +399,45 @@ const server = http.createServer((req, res) => {
                         });
                     }
 
-                    return sendJSON(res, 200, {
-                        RecipeID: recipe.RecipeID,
-                        Title: recipe.Title,
-                        html: md.render(content),
-                    });
+                    pool.query(
+                        `SELECT i.Name, ri.Quantity, ri.Unit
+                         FROM RecipeIngredients ri
+                         JOIN Ingredients i ON ri.IngredientID = i.IngredientID
+                         WHERE ri.RecipeID = ?
+                         ORDER BY i.Name ASC`,
+                        [id],
+                        (ingErr, ingredients) => {
+                            if (ingErr) {
+                                return sendJSON(res, 500, {
+                                    error: "Błąd bazy danych",
+                                });
+                            }
+
+                            const ingredientsHtml =
+                                ingredients.length > 0
+                                    ? `<h2>Składniki</h2><ul>${ingredients
+                                          .map((ing) => {
+                                              const qtyText = formatQuantity(
+                                                  ing.Quantity,
+                                              );
+                                              const unitPart = ing.Unit
+                                                  ? ` ${ing.Unit}`
+                                                  : "";
+                                              const amount = qtyText
+                                                  ? `<strong>${escapeHtml(qtyText)}${escapeHtml(unitPart)}</strong> — `
+                                                  : "";
+                                              return `<li>${amount}${escapeHtml(ing.Name)}</li>`;
+                                          })
+                                          .join("")}</ul>`
+                                    : "<p><em>Brak przypisanych składników w bazie.</em></p>";
+
+                            return sendJSON(res, 200, {
+                                RecipeID: recipe.RecipeID,
+                                Title: recipe.Title,
+                                html: `${ingredientsHtml}${md.render(content)}`,
+                            });
+                        },
+                    );
                 });
             },
         );
@@ -268,11 +458,23 @@ const server = http.createServer((req, res) => {
                     });
                 }
 
+                const parsedIngredients = parseRecipeIngredients(
+                    data.Ingredients,
+                );
+                if (!parsedIngredients.valid) {
+                    recordEvent("create", "validation_error");
+                    return sendJSON(res, 400, {
+                        error: "Każdy składnik musi mieć nazwę oraz ilość większą od 0",
+                    });
+                }
+
                 const title = data.Title.trim();
                 const safeFileName = path.basename(data.FileName.trim());
                 const filePath = path.join(RECIPES_DIR, safeFileName);
+                const contentToWrite =
+                    typeof data.Content === "string" ? data.Content : "";
 
-                fs.writeFile(filePath, data.Content, "utf8", (writeErr) => {
+                fs.writeFile(filePath, contentToWrite, "utf8", (writeErr) => {
                     if (writeErr) {
                         recordEvent("create", "db_error");
                         return sendJSON(res, 500, {
@@ -292,11 +494,32 @@ const server = http.createServer((req, res) => {
                                 });
                             }
 
-                            recordEvent("create", "success");
-                            return sendJSON(res, 201, {
-                                message: "Utworzono przepis i plik Markdown",
-                                id: result.insertId,
-                            });
+                            const recipeId = result.insertId;
+                            saveRecipeIngredients(
+                                recipeId,
+                                parsedIngredients.items,
+                                (ingErr) => {
+                                    if (ingErr) {
+                                        pool.query(
+                                            "DELETE FROM Recipes WHERE RecipeID = ?",
+                                            [recipeId],
+                                            () => {},
+                                        );
+                                        fs.unlink(filePath, () => {});
+                                        recordEvent("create", "db_error");
+                                        return sendJSON(res, 500, {
+                                            error: "Nie udało się zapisać składników przepisu",
+                                        });
+                                    }
+
+                                    recordEvent("create", "success");
+                                    return sendJSON(res, 201, {
+                                        message:
+                                            "Utworzono przepis wraz ze składnikami",
+                                        id: recipeId,
+                                    });
+                                },
+                            );
                         },
                     );
                 });
@@ -309,7 +532,6 @@ const server = http.createServer((req, res) => {
         });
         return;
     }
-
     if (req.url.match(recipeRouteRegex) && req.method === "DELETE") {
         const id = req.url.match(recipeRouteRegex)[1];
 
@@ -360,6 +582,334 @@ const server = http.createServer((req, res) => {
                 );
             },
         );
+        return;
+    }
+
+    const fromRecipeRegex = /^\/api\/shopping-list\/from-recipe\/(\d+)$/;
+    const listItemRegex = /^\/api\/shopping-list\/items\/(\d+)$/;
+
+    if (req.url === "/api/shopping-list" && req.method === "GET") {
+        getOrCreateShoppingList(req, res, (listErr, list) => {
+            if (listErr) {
+                return sendJSON(res, 500, {
+                    error: "Błąd pobierania listy zakupów",
+                });
+            }
+
+            pool.query(
+                `SELECT sli.ItemID, sli.IngredientID, i.Name, sli.Quantity, sli.Unit, sli.IsChecked
+                 FROM ShoppingListItems sli
+                 JOIN Ingredients i ON sli.IngredientID = i.IngredientID
+                 WHERE sli.ShoppingListID = ?
+                 ORDER BY sli.IsChecked ASC, i.Name ASC`,
+                [list.ShoppingListID],
+                (err, items) => {
+                    if (err) {
+                        return sendJSON(res, 500, {
+                            error: "Błąd bazy danych",
+                        });
+                    }
+                    return sendJSON(res, 200, {
+                        ShoppingListID: list.ShoppingListID,
+                        Name: list.Name,
+                        items,
+                    });
+                },
+            );
+        });
+        return;
+    }
+
+    if (req.url.match(fromRecipeRegex) && req.method === "POST") {
+        const recipeId = req.url.match(fromRecipeRegex)[1];
+        getOrCreateShoppingList(req, res, (listErr, list) => {
+            if (listErr) {
+                return sendJSON(res, 500, {
+                    error: "Błąd pobierania listy zakupów",
+                });
+            }
+
+            pool.query(
+                "SELECT IngredientID, Quantity, Unit FROM RecipeIngredients WHERE RecipeID = ?",
+                [recipeId],
+                (ingErr, rows) => {
+                    if (ingErr) {
+                        return sendJSON(res, 500, {
+                            error: "Błąd bazy danych",
+                        });
+                    }
+                    if (rows.length === 0) {
+                        return sendJSON(res, 404, {
+                            error: "Przepis nie istnieje lub nie ma składników w bazie",
+                        });
+                    }
+
+                    let pending = rows.length;
+                    let responded = false;
+
+                    rows.forEach((item) => {
+                        pool.query(
+                            `SELECT ItemID FROM ShoppingListItems
+                             WHERE ShoppingListID = ? AND IngredientID = ? AND COALESCE(Unit, '') = COALESCE(?, '')`,
+                            [list.ShoppingListID, item.IngredientID, item.Unit],
+                            (findErr, existing) => {
+                                if (responded) return;
+                                if (findErr) {
+                                    responded = true;
+                                    return sendJSON(res, 500, {
+                                        error: "Błąd bazy danych",
+                                    });
+                                }
+
+                                const onDone = (opErr) => {
+                                    if (responded) return;
+                                    if (opErr) {
+                                        responded = true;
+                                        return sendJSON(res, 500, {
+                                            error: "Błąd zapisu na listę",
+                                        });
+                                    }
+                                    pending -= 1;
+                                    if (pending === 0) {
+                                        responded = true;
+                                        return sendJSON(res, 200, {
+                                            message:
+                                                "Dodano składniki przepisu do listy zakupów",
+                                            addedCount: rows.length,
+                                        });
+                                    }
+                                };
+
+                                if (existing.length > 0) {
+                                    pool.query(
+                                        "UPDATE ShoppingListItems SET Quantity = COALESCE(Quantity, 0) + ? WHERE ItemID = ?",
+                                        [item.Quantity, existing[0].ItemID],
+                                        onDone,
+                                    );
+                                } else {
+                                    pool.query(
+                                        "INSERT INTO ShoppingListItems (ShoppingListID, IngredientID, Quantity, Unit, IsChecked) VALUES (?, ?, ?, ?, FALSE)",
+                                        [
+                                            list.ShoppingListID,
+                                            item.IngredientID,
+                                            item.Quantity,
+                                            item.Unit,
+                                        ],
+                                        onDone,
+                                    );
+                                }
+                            },
+                        );
+                    });
+                },
+            );
+        });
+        return;
+    }
+
+    if (req.url === "/api/shopping-list/items" && req.method === "POST") {
+        readJsonBody(req, (parseErr, data) => {
+            if (parseErr || !data || typeof data !== "object") {
+                return sendJSON(res, 400, {
+                    error: "Nieprawidłowy format JSON",
+                });
+            }
+
+            const name = typeof data.Name === "string" ? data.Name.trim() : "";
+            const unit =
+                typeof data.Unit === "string" && data.Unit.trim().length > 0
+                    ? data.Unit.trim().slice(0, 50)
+                    : null;
+            const rawQty =
+                data.Quantity === undefined ||
+                data.Quantity === null ||
+                data.Quantity === ""
+                    ? 1
+                    : Number(String(data.Quantity).replace(",", "."));
+
+            if (
+                !name ||
+                name.length > 100 ||
+                Number.isNaN(rawQty) ||
+                rawQty <= 0
+            ) {
+                return sendJSON(res, 400, {
+                    error: "Podaj poprawną nazwę produktu oraz ilość większą od 0",
+                });
+            }
+
+            getOrCreateShoppingList(req, res, (listErr, list) => {
+                if (listErr) {
+                    return sendJSON(res, 500, {
+                        error: "Błąd pobierania listy zakupów",
+                    });
+                }
+
+                pool.query(
+                    "INSERT IGNORE INTO Ingredients (Name) VALUES (?)",
+                    [name],
+                    (insIngErr) => {
+                        if (insIngErr) {
+                            return sendJSON(res, 500, {
+                                error: "Błąd bazy danych",
+                            });
+                        }
+
+                        pool.query(
+                            "SELECT IngredientID FROM Ingredients WHERE Name = ?",
+                            [name],
+                            (selIngErr, ingRows) => {
+                                if (selIngErr || ingRows.length === 0) {
+                                    return sendJSON(res, 500, {
+                                        error: "Błąd pobierania składnika",
+                                    });
+                                }
+
+                                const ingredientId = ingRows[0].IngredientID;
+                                pool.query(
+                                    `SELECT ItemID FROM ShoppingListItems
+                                     WHERE ShoppingListID = ? AND IngredientID = ? AND COALESCE(Unit, '') = COALESCE(?, '')`,
+                                    [list.ShoppingListID, ingredientId, unit],
+                                    (findErr, existing) => {
+                                        if (findErr) {
+                                            return sendJSON(res, 500, {
+                                                error: "Błąd bazy danych",
+                                            });
+                                        }
+
+                                        if (existing.length > 0) {
+                                            pool.query(
+                                                "UPDATE ShoppingListItems SET Quantity = COALESCE(Quantity, 0) + ?, IsChecked = FALSE WHERE ItemID = ?",
+                                                [rawQty, existing[0].ItemID],
+                                                (updErr) => {
+                                                    if (updErr) {
+                                                        return sendJSON(
+                                                            res,
+                                                            500,
+                                                            {
+                                                                error: "Błąd aktualizacji listy",
+                                                            },
+                                                        );
+                                                    }
+                                                    return sendJSON(res, 201, {
+                                                        message:
+                                                            "Zaktualizowano produkt na liście",
+                                                    });
+                                                },
+                                            );
+                                        } else {
+                                            pool.query(
+                                                "INSERT INTO ShoppingListItems (ShoppingListID, IngredientID, Quantity, Unit, IsChecked) VALUES (?, ?, ?, ?, FALSE)",
+                                                [
+                                                    list.ShoppingListID,
+                                                    ingredientId,
+                                                    rawQty,
+                                                    unit,
+                                                ],
+                                                (addErr, insRes) => {
+                                                    if (addErr) {
+                                                        return sendJSON(
+                                                            res,
+                                                            500,
+                                                            {
+                                                                error: "Błąd dodawania do listy",
+                                                            },
+                                                        );
+                                                    }
+                                                    return sendJSON(res, 201, {
+                                                        message:
+                                                            "Dodano produkt do listy zakupów",
+                                                        id: insRes.insertId,
+                                                    });
+                                                },
+                                            );
+                                        }
+                                    },
+                                );
+                            },
+                        );
+                    },
+                );
+            });
+        });
+        return;
+    }
+
+    if (req.url.match(listItemRegex) && req.method === "PATCH") {
+        const itemId = req.url.match(listItemRegex)[1];
+        readJsonBody(req, (parseErr, data) => {
+            if (parseErr || !data || typeof data !== "object") {
+                return sendJSON(res, 400, {
+                    error: "Nieprawidłowy format JSON",
+                });
+            }
+
+            if (typeof data.IsChecked !== "boolean") {
+                return sendJSON(res, 400, {
+                    error: "Pole 'IsChecked' musi być wartością logiczną",
+                });
+            }
+
+            getOrCreateShoppingList(req, res, (listErr, list) => {
+                if (listErr) {
+                    return sendJSON(res, 500, {
+                        error: "Błąd pobierania listy zakupów",
+                    });
+                }
+
+                pool.query(
+                    "UPDATE ShoppingListItems SET IsChecked = ? WHERE ItemID = ? AND ShoppingListID = ?",
+                    [data.IsChecked ? 1 : 0, itemId, list.ShoppingListID],
+                    (err, result) => {
+                        if (err) {
+                            return sendJSON(res, 500, {
+                                error: "Błąd bazy danych",
+                            });
+                        }
+                        if (result.affectedRows === 0) {
+                            return sendJSON(res, 404, {
+                                error: "Nie znaleziono pozycji na liście",
+                            });
+                        }
+                        return sendJSON(res, 200, {
+                            message: "Zaktualizowano pozycję",
+                        });
+                    },
+                );
+            });
+        });
+        return;
+    }
+
+    if (req.url.match(listItemRegex) && req.method === "DELETE") {
+        const itemId = req.url.match(listItemRegex)[1];
+        getOrCreateShoppingList(req, res, (listErr, list) => {
+            if (listErr) {
+                return sendJSON(res, 500, {
+                    error: "Błąd pobierania listy zakupów",
+                });
+            }
+
+            pool.query(
+                "DELETE FROM ShoppingListItems WHERE ItemID = ? AND ShoppingListID = ?",
+                [itemId, list.ShoppingListID],
+                (err, result) => {
+                    if (err) {
+                        return sendJSON(res, 500, {
+                            error: "Błąd bazy danych",
+                        });
+                    }
+                    if (result.affectedRows === 0) {
+                        return sendJSON(res, 404, {
+                            error: "Nie znaleziono pozycji na liście",
+                        });
+                    }
+                    return sendJSON(res, 200, {
+                        message: "Usunięto pozycję z listy",
+                    });
+                },
+            );
+        });
         return;
     }
 
