@@ -147,3 +147,90 @@ def test_shopping_list(client, base_url):
         client.delete(f"{base_url}/api/shopping-list/items/{item_id}").status_code
         == 404
     )
+
+
+def test_recipe_duplicate_title_409(client, base_url):
+    payload = {"Title": "Duplikat testowy 409", "Content": "## Treść"}
+    r1 = client.post(f"{base_url}/api/recipes", json=payload)
+    assert r1.status_code == 201
+    rid = r1.json()["id"]
+    try:
+        assert client.post(f"{base_url}/api/recipes", json=payload).status_code == 409
+    finally:
+        client.delete(f"{base_url}/api/recipes/{rid}")
+
+
+def test_recipe_update_and_history(client, base_url):
+
+    res_create = client.post(
+        f"{base_url}/api/recipes",
+        json={"Title": "Przepis do historii", "Content": "Wersja 1"},
+    )
+    assert res_create.status_code == 201
+    recipe_id = res_create.json()["id"]
+
+    res_upd_400 = client.put(
+        f"{base_url}/api/recipes/{recipe_id}",
+        json={"Title": ""},
+    )
+    assert res_upd_400.status_code == 400
+
+    res_upd_404 = client.put(
+        f"{base_url}/api/recipes/999999",
+        json={"Title": "Nieistniejący", "Content": "Treść"},
+    )
+    assert res_upd_404.status_code == 404
+
+    res_upd = client.put(
+        f"{base_url}/api/recipes/{recipe_id}",
+        json={"Title": "Przepis do historii (v2)", "Content": "Wersja 2"},
+    )
+    assert res_upd.status_code == 200
+
+    res_get = client.get(f"{base_url}/api/recipes/{recipe_id}")
+    assert res_get.status_code == 200
+    assert res_get.json()["Title"] == "Przepis do historii (v2)"
+
+    res_del = client.delete(
+        f"{base_url}/api/recipes/{recipe_id}",
+    )
+    assert res_del.status_code == 200
+
+    res_hist = client.get(f"{base_url}/api/recipes/{recipe_id}/history")
+    assert res_hist.status_code == 200
+    history = res_hist.json()
+    actions = [item["Action"] for item in history]
+    assert set(actions) >= {"INSERT", "UPDATE", "DELETE"}
+    assert all(item["ChangedBy"].startswith("session:pytest-") for item in history)
+
+
+def test_shopping_item_history(client, base_url):
+
+    res_add = client.post(
+        f"{base_url}/api/shopping-list/items",
+        json={"Name": "Masło audytowe", "Quantity": 1, "Unit": "szt"},
+    )
+    assert res_add.status_code == 201
+    item_id = res_add.json()["id"]
+
+    res_patch = client.patch(
+        f"{base_url}/api/shopping-list/items/{item_id}",
+        json={"IsChecked": True},
+    )
+    assert res_patch.status_code == 200
+
+    res_del = client.delete(
+        f"{base_url}/api/shopping-list/items/{item_id}",
+    )
+    assert res_del.status_code == 200
+
+    res_hist = client.get(f"{base_url}/api/shopping-list/items/{item_id}/history")
+    assert res_hist.status_code == 200
+    history = res_hist.json()
+    actions = [item["Action"] for item in history]
+    assert set(actions) >= {"INSERT", "UPDATE", "DELETE"}
+    assert all(item["ChangedBy"].startswith("session:pytest-") for item in history)
+
+    res_all_hist = client.get(f"{base_url}/api/history")
+    assert res_all_hist.status_code == 200
+    assert len(res_all_hist.json()) >= 1

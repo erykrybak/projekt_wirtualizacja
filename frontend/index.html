@@ -37,8 +37,15 @@
                 >
                     Dodaj przepis
                 </button>
+                <button
+                    type="button"
+                    class="nav-btn"
+                    id="btn-history"
+                    onclick="showView('history-view')"
+                >
+                    Historia zmian
+                </button>
             </nav>
-
             <section id="recipes-view" class="view active">
                 <h2>Lista przepisów</h2>
                 <ul id="recipes-list" class="recipe-list"></ul>
@@ -65,6 +72,13 @@
                         </button>
                         <button
                             type="button"
+                            class="secondary-btn"
+                            id="btn-edit-recipe"
+                        >
+                            Edytuj
+                        </button>
+                        <button
+                            type="button"
                             class="danger-btn"
                             id="btn-delete-recipe"
                         >
@@ -73,6 +87,36 @@
                     </div>
                 </div>
                 <div id="detail-feedback" class="message"></div>
+
+                <form id="edit-recipe-form" class="hidden">
+                    <div class="field">
+                        <label for="edit-title">Tytuł przepisu</label>
+                        <input type="text" id="edit-title" required />
+                    </div>
+                    <div class="field">
+                        <label for="edit-content"
+                            >Sposób przygotowania (Markdown)</label
+                        >
+                        <textarea
+                            id="edit-content"
+                            rows="6"
+                            required
+                        ></textarea>
+                    </div>
+                    <div class="detail-right-actions">
+                        <button type="submit" class="submit-btn">
+                            Zapisz zmiany
+                        </button>
+                        <button
+                            type="button"
+                            class="secondary-btn"
+                            id="btn-cancel-edit"
+                        >
+                            Anuluj
+                        </button>
+                    </div>
+                </form>
+
                 <h2 id="detail-title"></h2>
                 <div id="detail-content" class="md-content"></div>
             </section>
@@ -157,6 +201,11 @@
                     </button>
                 </form>
                 <div id="form-message" class="message"></div>
+            </section>
+
+            <section id="history-view" class="view">
+                <h2>Historia zmian rekordów</h2>
+                <ul id="global-history-list" class="shopping-list"></ul>
             </section>
         </div>
 

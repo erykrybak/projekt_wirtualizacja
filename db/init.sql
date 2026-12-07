@@ -3,18 +3,14 @@ CREATE TABLE IF NOT EXISTS Recipes (
     Title varchar(255) NOT NULL UNIQUE, 
     Content MEDIUMTEXT NOT NULL,
     CreatedAt timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    UpdatedAt timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    IsDeleted boolean NOT NULL DEFAULT FALSE,
-    DeletedAt timestamp NULL DEFAULT NULL
+    UpdatedAt timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS Ingredients (
     IngredientID int PRIMARY KEY AUTO_INCREMENT,
     Name varchar(100) NOT NULL UNIQUE,
     CreatedAt timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    UpdatedAt timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    IsDeleted boolean NOT NULL DEFAULT FALSE,
-    DeletedAt timestamp NULL DEFAULT NULL
+    UpdatedAt timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS RecipeIngredients (
@@ -24,8 +20,6 @@ CREATE TABLE IF NOT EXISTS RecipeIngredients (
     Unit varchar(50),
     CreatedAt timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UpdatedAt timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    IsDeleted boolean NOT NULL DEFAULT FALSE,
-    DeletedAt timestamp NULL DEFAULT NULL,
     PRIMARY KEY (RecipeID, IngredientID),
     CONSTRAINT fk_ri_recipe FOREIGN KEY (RecipeID) REFERENCES Recipes(RecipeID) ON DELETE CASCADE,
     CONSTRAINT fk_ri_ingredient FOREIGN KEY (IngredientID) REFERENCES Ingredients(IngredientID) ON DELETE CASCADE
@@ -36,9 +30,7 @@ CREATE TABLE IF NOT EXISTS ShoppingLists (
     SessionKey varchar(64) NOT NULL UNIQUE,
     Name varchar(255) NOT NULL DEFAULT 'Lista zakupów',
     CreatedAt timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    UpdatedAt timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    IsDeleted boolean NOT NULL DEFAULT FALSE,
-    DeletedAt timestamp NULL DEFAULT NULL
+    UpdatedAt timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS ShoppingListItems (
@@ -52,8 +44,6 @@ CREATE TABLE IF NOT EXISTS ShoppingListItems (
     FOREIGN KEY (IngredientID) REFERENCES Ingredients(IngredientID) ON DELETE CASCADE,
     CreatedAt timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UpdatedAt timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    IsDeleted boolean NOT NULL DEFAULT FALSE,
-    DeletedAt timestamp NULL DEFAULT NULL,
     UNIQUE KEY uq_shopping_list_ingredient (ShoppingListID, IngredientID),
     CONSTRAINT fk_sli_list FOREIGN KEY (ShoppingListID) REFERENCES ShoppingLists(ShoppingListID) ON DELETE CASCADE,
     CONSTRAINT fk_sli_ingredient FOREIGN KEY (IngredientID) REFERENCES Ingredients(IngredientID) ON DELETE CASCADE
@@ -169,6 +159,4 @@ JOIN Recipes r ON r.Title = v.RecipeTitle
 JOIN Ingredients i ON i.Name = v.IngredientName
 ON DUPLICATE KEY UPDATE
     Quantity = VALUES(Quantity),
-    Unit = VALUES(Unit),
-    IsDeleted = FALSE,
-    DeletedAt = NULL;
+    Unit = VALUES(Unit);

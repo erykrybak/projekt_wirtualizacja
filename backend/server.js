@@ -104,6 +104,9 @@ const normalizeRoute = (rawUrl) => {
         return "/";
     if (pathname === "/api/recipes") return "/api/recipes";
     if (/^\/api\/recipes\/\d+$/.test(pathname)) return "/api/recipes/:id";
+    if (/^\/api\/recipes\/\d+\/history$/.test(pathname))
+        return "/api/recipes/:id/history";
+    if (pathname === "/api/history") return "/api/history";
     if (pathname === "/api/shopping-list") return "/api/shopping-list";
     if (/^\/api\/shopping-list\/from-recipe\/\d+$/.test(pathname))
         return "/api/shopping-list/from-recipe/:id";
@@ -111,6 +114,8 @@ const normalizeRoute = (rawUrl) => {
         return "/api/shopping-list/items";
     if (/^\/api\/shopping-list\/items\/\d+$/.test(pathname))
         return "/api/shopping-list/items/:id";
+    if (/^\/api\/shopping-list\/items\/\d+\/history$/.test(pathname))
+        return "/api/shopping-list/items/:id/history";
     return "/other";
 };
 
@@ -233,7 +238,8 @@ const parseCookies = (req) => {
     );
 };
 
-const getOrCreateShoppingList = (req, res, callback) => {
+const ensureSessionKey = (req, res) => {
+    if (req._sessionKey) return req._sessionKey;
     const cookies = parseCookies(req);
     let sessionKey = cookies.shopping_list_key;
     const isValidKey =
@@ -247,6 +253,12 @@ const getOrCreateShoppingList = (req, res, callback) => {
             `shopping_list_key=${encodeURIComponent(sessionKey)}; Path=/; Max-Age=2592000; SameSite=Lax`,
         );
     }
+    req._sessionKey = sessionKey;
+    return sessionKey;
+};
+
+const getOrCreateShoppingList = (req, res, callback) => {
+    const sessionKey = ensureSessionKey(req, res);
 
     pool.query(
         "SELECT ShoppingListID, Name, SessionKey FROM ShoppingLists WHERE SessionKey = ?",
@@ -349,6 +361,45 @@ const sendJSON = (res, statusCode, data) => {
         "Content-Type": "application/json; charset=utf-8",
     });
     res.end(JSON.stringify(data));
+};
+
+const getActor = (req, res) => {
+    const sessionKey = ensureSessionKey(req, res);
+    const rawIp =
+        (typeof req.headers["x-real-ip"] === "string" &&
+            req.headers["x-real-ip"].trim()) ||
+        (typeof req.headers["x-forwarded-for"] === "string" &&
+            req.headers["x-forwarded-for"].split(",")[0].trim()) ||
+        req.socket?.remoteAddress ||
+        "";
+    const ipSuffix = rawIp ? ` (${rawIp})` : "";
+    return `session:${sessionKey.slice(0, 16)}${ipSuffix}`.slice(0, 100);
+};
+
+const recordHistory = (
+    entityType,
+    entityId,
+    action,
+    changedBy,
+    oldData,
+    newData,
+    callback = () => {},
+) => {
+    pool.query(
+        "INSERT INTO RecordHistory (EntityType, EntityID, Action, ChangedBy, OldData, NewData) VALUES (?, ?, ?, ?, ?, ?)",
+        [
+            entityType,
+            String(entityId),
+            action,
+            changedBy || "system",
+            oldData ? JSON.stringify(oldData) : null,
+            newData ? JSON.stringify(newData) : null,
+        ],
+        (err) => {
+            if (err) console.error("Błąd zapisu historii:", err.message);
+            callback(err);
+        },
+    );
 };
 
 const server = http.createServer((req, res) => {
@@ -526,12 +577,17 @@ const server = http.createServer((req, res) => {
 
                 const title = data.Title.trim();
                 const contentToWrite = data.Content.trim();
-
                 pool.query(
                     "INSERT INTO Recipes (Title, Content) VALUES (?, ?)",
                     [title, contentToWrite],
                     (err, result) => {
                         if (err) {
+                            if (err.code === "ER_DUP_ENTRY") {
+                                recordEvent("create", "validation_error");
+                                return sendJSON(res, 409, {
+                                    error: "Przepis o podanym tytule już istnieje",
+                                });
+                            }
                             recordEvent("create", "db_error");
                             return sendJSON(res, 500, {
                                 error: "Błąd bazy danych",
@@ -556,11 +612,24 @@ const server = http.createServer((req, res) => {
                                 }
                                 cacheDel(RECIPES_LIST_CACHE_KEY);
                                 recordEvent("create", "success");
-                                return sendJSON(res, 201, {
-                                    message:
-                                        "Utworzono przepis wraz ze składnikami",
-                                    id: recipeId,
-                                });
+                                return recordHistory(
+                                    "Recipe",
+                                    recipeId,
+                                    "INSERT",
+                                    getActor(req, res),
+                                    null,
+                                    {
+                                        Title: title,
+                                        Content: contentToWrite,
+                                        Ingredients: parsedIngredients.items,
+                                    },
+                                    () =>
+                                        sendJSON(res, 201, {
+                                            message:
+                                                "Utworzono przepis wraz ze składnikami",
+                                            id: recipeId,
+                                        }),
+                                );
                             },
                         );
                     },
@@ -574,32 +643,187 @@ const server = http.createServer((req, res) => {
         });
         return;
     }
+    if (req.url === "/api/history" && req.method === "GET") {
+        pool.query(
+            `SELECT HistoryID, EntityType, EntityID, Action, ChangedBy, ChangedAt, OldData, NewData
+             FROM RecordHistory
+             ORDER BY ChangedAt DESC, HistoryID DESC
+             LIMIT 100`,
+            (err, rows) => {
+                if (err) {
+                    return sendJSON(res, 500, { error: "Błąd bazy danych" });
+                }
+                return sendJSON(res, 200, rows);
+            },
+        );
+        return;
+    }
+
+    const shoppingItemHistoryRegex =
+        /^\/api\/shopping-list\/items\/(\d+)\/history$/;
+    if (req.url.match(shoppingItemHistoryRegex) && req.method === "GET") {
+        const itemId = req.url.match(shoppingItemHistoryRegex)[1];
+        pool.query(
+            `SELECT HistoryID, EntityType, EntityID, Action, ChangedBy, ChangedAt, OldData, NewData
+             FROM RecordHistory
+             WHERE EntityType = 'ShoppingListItem' AND EntityID = ?
+             ORDER BY ChangedAt DESC, HistoryID DESC`,
+            [itemId],
+            (err, rows) => {
+                if (err) {
+                    return sendJSON(res, 500, { error: "Błąd bazy danych" });
+                }
+                return sendJSON(res, 200, rows);
+            },
+        );
+        return;
+    }
+    const recipeHistoryRegex = /^\/api\/recipes\/(\d+)\/history$/;
+    if (req.url.match(recipeHistoryRegex) && req.method === "GET") {
+        const id = req.url.match(recipeHistoryRegex)[1];
+        pool.query(
+            `SELECT HistoryID, EntityType, EntityID, Action, ChangedBy, ChangedAt, OldData, NewData
+             FROM RecordHistory
+             WHERE EntityType = 'Recipe' AND EntityID = ?
+             ORDER BY ChangedAt DESC, HistoryID DESC`,
+            [id],
+            (err, rows) => {
+                if (err) {
+                    return sendJSON(res, 500, { error: "Błąd bazy danych" });
+                }
+                return sendJSON(res, 200, rows);
+            },
+        );
+        return;
+    }
+
+    if (req.url.match(recipeRouteRegex) && req.method === "PUT") {
+        const id = req.url.match(recipeRouteRegex)[1];
+        readJsonBody(req, (parseErr, data) => {
+            if (parseErr || !isValidRecipe(data)) {
+                recordEvent("update", "validation_error");
+                return sendJSON(res, 400, {
+                    error: "Pola 'Title' (max 255 znaków) i 'Content' muszą być niepustymi tekstami",
+                });
+            }
+
+            pool.query(
+                "SELECT RecipeID, Title, Content FROM Recipes WHERE RecipeID = ?",
+                [id],
+                (selErr, rows) => {
+                    if (selErr) {
+                        return sendJSON(res, 500, {
+                            error: "Błąd bazy danych",
+                        });
+                    }
+                    if (rows.length === 0) {
+                        return sendJSON(res, 404, {
+                            error: "Nie znaleziono przepisu",
+                        });
+                    }
+
+                    const oldRecipe = rows[0];
+                    const title = data.Title.trim();
+                    const content = data.Content.trim();
+
+                    pool.query(
+                        "UPDATE Recipes SET Title = ?, Content = ? WHERE RecipeID = ?",
+                        [title, content, id],
+                        (updErr) => {
+                            if (updErr) {
+                                if (updErr.code === "ER_DUP_ENTRY") {
+                                    return sendJSON(res, 409, {
+                                        error: "Przepis o podanym tytule już istnieje",
+                                    });
+                                }
+                                return sendJSON(res, 500, {
+                                    error: "Błąd bazy danych",
+                                });
+                            }
+
+                            cacheDel(
+                                RECIPES_LIST_CACHE_KEY,
+                                recipeDetailCacheKey(id),
+                            );
+                            recordEvent("update", "success");
+                            return recordHistory(
+                                "Recipe",
+                                id,
+                                "UPDATE",
+                                getActor(req, res),
+                                {
+                                    Title: oldRecipe.Title,
+                                    Content: oldRecipe.Content,
+                                },
+                                { Title: title, Content: content },
+                                () =>
+                                    sendJSON(res, 200, {
+                                        message: "Zaktualizowano przepis",
+                                        id: Number(id),
+                                    }),
+                            );
+                        },
+                    );
+                },
+            );
+        });
+        return;
+    }
 
     if (req.url.match(recipeRouteRegex) && req.method === "DELETE") {
         const id = req.url.match(recipeRouteRegex)[1];
 
         pool.query(
-            "DELETE FROM Recipes WHERE RecipeID = ?",
+            "SELECT RecipeID, Title, Content FROM Recipes WHERE RecipeID = ?",
             [id],
-            (delErr, result) => {
-                if (delErr) {
+            (selErr, rows) => {
+                if (selErr) {
                     recordEvent("delete", "error");
                     return sendJSON(res, 500, {
                         error: "Błąd bazy danych",
                     });
                 }
-                if (result.affectedRows === 0) {
+                if (rows.length === 0) {
                     recordEvent("delete", "error");
                     return sendJSON(res, 404, {
                         error: "Nie znaleziono przepisu do usunięcia",
                     });
                 }
 
-                cacheDel(RECIPES_LIST_CACHE_KEY, recipeDetailCacheKey(id));
-                recordEvent("delete", "success");
-                return sendJSON(res, 200, {
-                    message: "Przepis został usunięty",
-                });
+                const deletedRecipe = rows[0];
+                pool.query(
+                    "DELETE FROM Recipes WHERE RecipeID = ?",
+                    [id],
+                    (delErr) => {
+                        if (delErr) {
+                            recordEvent("delete", "error");
+                            return sendJSON(res, 500, {
+                                error: "Błąd bazy danych",
+                            });
+                        }
+
+                        cacheDel(
+                            RECIPES_LIST_CACHE_KEY,
+                            recipeDetailCacheKey(id),
+                        );
+                        recordEvent("delete", "success");
+                        return recordHistory(
+                            "Recipe",
+                            id,
+                            "DELETE",
+                            getActor(req, res),
+                            {
+                                Title: deletedRecipe.Title,
+                                Content: deletedRecipe.Content,
+                            },
+                            null,
+                            () =>
+                                sendJSON(res, 200, {
+                                    message: "Przepis został usunięty",
+                                }),
+                        );
+                    },
+                );
             },
         );
         return;
@@ -642,6 +866,7 @@ const server = http.createServer((req, res) => {
 
     if (req.url.match(fromRecipeRegex) && req.method === "POST") {
         const recipeId = req.url.match(fromRecipeRegex)[1];
+        const actor = getActor(req, res);
         getOrCreateShoppingList(req, res, (listErr, list) => {
             if (listErr) {
                 return sendJSON(res, 500, {
@@ -650,7 +875,10 @@ const server = http.createServer((req, res) => {
             }
 
             pool.query(
-                "SELECT IngredientID, Quantity, Unit FROM RecipeIngredients WHERE RecipeID = ?",
+                `SELECT ri.IngredientID, i.Name, ri.Quantity, ri.Unit
+                 FROM RecipeIngredients ri
+                 JOIN Ingredients i ON ri.IngredientID = i.IngredientID
+                 WHERE ri.RecipeID = ?`,
                 [recipeId],
                 (ingErr, rows) => {
                     if (ingErr) {
@@ -669,7 +897,7 @@ const server = http.createServer((req, res) => {
 
                     rows.forEach((item) => {
                         pool.query(
-                            `SELECT ItemID FROM ShoppingListItems
+                            `SELECT ItemID, Quantity, IsChecked FROM ShoppingListItems
                              WHERE ShoppingListID = ? AND IngredientID = ? AND COALESCE(Unit, '') = COALESCE(?, '')`,
                             [list.ShoppingListID, item.IngredientID, item.Unit],
                             (findErr, existing) => {
@@ -701,10 +929,41 @@ const server = http.createServer((req, res) => {
                                 };
 
                                 if (existing.length > 0) {
+                                    const prev = existing[0];
+                                    const newQty =
+                                        Number(prev.Quantity || 0) +
+                                        Number(item.Quantity);
                                     pool.query(
-                                        "UPDATE ShoppingListItems SET Quantity = COALESCE(Quantity, 0) + ? WHERE ItemID = ?",
-                                        [item.Quantity, existing[0].ItemID],
-                                        onDone,
+                                        "UPDATE ShoppingListItems SET Quantity = ? WHERE ItemID = ?",
+                                        [newQty, prev.ItemID],
+                                        (updErr) => {
+                                            if (updErr) return onDone(updErr);
+                                            recordHistory(
+                                                "ShoppingListItem",
+                                                prev.ItemID,
+                                                "UPDATE",
+                                                actor,
+                                                {
+                                                    Name: item.Name,
+                                                    Quantity: Number(
+                                                        prev.Quantity,
+                                                    ),
+                                                    Unit: item.Unit,
+                                                    IsChecked: Boolean(
+                                                        prev.IsChecked,
+                                                    ),
+                                                },
+                                                {
+                                                    Name: item.Name,
+                                                    Quantity: newQty,
+                                                    Unit: item.Unit,
+                                                    IsChecked: Boolean(
+                                                        prev.IsChecked,
+                                                    ),
+                                                },
+                                                onDone,
+                                            );
+                                        },
                                     );
                                 } else {
                                     pool.query(
@@ -715,7 +974,25 @@ const server = http.createServer((req, res) => {
                                             item.Quantity,
                                             item.Unit,
                                         ],
-                                        onDone,
+                                        (insErr, insRes) => {
+                                            if (insErr) return onDone(insErr);
+                                            recordHistory(
+                                                "ShoppingListItem",
+                                                insRes.insertId,
+                                                "INSERT",
+                                                actor,
+                                                null,
+                                                {
+                                                    Name: item.Name,
+                                                    Quantity: Number(
+                                                        item.Quantity,
+                                                    ),
+                                                    Unit: item.Unit,
+                                                    IsChecked: false,
+                                                },
+                                                onDone,
+                                            );
+                                        },
                                     );
                                 }
                             },
@@ -728,6 +1005,7 @@ const server = http.createServer((req, res) => {
     }
 
     if (req.url === "/api/shopping-list/items" && req.method === "POST") {
+        const actor = getActor(req, res);
         readJsonBody(req, (parseErr, data) => {
             if (parseErr || !data || typeof data !== "object") {
                 return sendJSON(res, 400, {
@@ -787,7 +1065,7 @@ const server = http.createServer((req, res) => {
 
                                 const ingredientId = ingRows[0].IngredientID;
                                 pool.query(
-                                    `SELECT ItemID FROM ShoppingListItems
+                                    `SELECT ItemID, Quantity, IsChecked FROM ShoppingListItems
                                      WHERE ShoppingListID = ? AND IngredientID = ? AND COALESCE(Unit, '') = COALESCE(?, '')`,
                                     [list.ShoppingListID, ingredientId, unit],
                                     (findErr, existing) => {
@@ -798,9 +1076,13 @@ const server = http.createServer((req, res) => {
                                         }
 
                                         if (existing.length > 0) {
+                                            const prev = existing[0];
+                                            const newQty =
+                                                Number(prev.Quantity || 0) +
+                                                rawQty;
                                             pool.query(
-                                                "UPDATE ShoppingListItems SET Quantity = COALESCE(Quantity, 0) + ?, IsChecked = FALSE WHERE ItemID = ?",
-                                                [rawQty, existing[0].ItemID],
+                                                "UPDATE ShoppingListItems SET Quantity = ?, IsChecked = FALSE WHERE ItemID = ?",
+                                                [newQty, prev.ItemID],
                                                 (updErr) => {
                                                     if (updErr) {
                                                         return sendJSON(
@@ -811,10 +1093,34 @@ const server = http.createServer((req, res) => {
                                                             },
                                                         );
                                                     }
-                                                    return sendJSON(res, 201, {
-                                                        message:
-                                                            "Zaktualizowano produkt na liście",
-                                                    });
+                                                    return recordHistory(
+                                                        "ShoppingListItem",
+                                                        prev.ItemID,
+                                                        "UPDATE",
+                                                        actor,
+                                                        {
+                                                            Name: name,
+                                                            Quantity: Number(
+                                                                prev.Quantity,
+                                                            ),
+                                                            Unit: unit,
+                                                            IsChecked: Boolean(
+                                                                prev.IsChecked,
+                                                            ),
+                                                        },
+                                                        {
+                                                            Name: name,
+                                                            Quantity: newQty,
+                                                            Unit: unit,
+                                                            IsChecked: false,
+                                                        },
+                                                        () =>
+                                                            sendJSON(res, 201, {
+                                                                message:
+                                                                    "Zaktualizowano produkt na liście",
+                                                                id: prev.ItemID,
+                                                            }),
+                                                    );
                                                 },
                                             );
                                         } else {
@@ -836,11 +1142,25 @@ const server = http.createServer((req, res) => {
                                                             },
                                                         );
                                                     }
-                                                    return sendJSON(res, 201, {
-                                                        message:
-                                                            "Dodano produkt do listy zakupów",
-                                                        id: insRes.insertId,
-                                                    });
+                                                    return recordHistory(
+                                                        "ShoppingListItem",
+                                                        insRes.insertId,
+                                                        "INSERT",
+                                                        actor,
+                                                        null,
+                                                        {
+                                                            Name: name,
+                                                            Quantity: rawQty,
+                                                            Unit: unit,
+                                                            IsChecked: false,
+                                                        },
+                                                        () =>
+                                                            sendJSON(res, 201, {
+                                                                message:
+                                                                    "Dodano produkt do listy zakupów",
+                                                                id: insRes.insertId,
+                                                            }),
+                                                    );
                                                 },
                                             );
                                         }
@@ -857,6 +1177,7 @@ const server = http.createServer((req, res) => {
 
     if (req.url.match(listItemRegex) && req.method === "PATCH") {
         const itemId = req.url.match(listItemRegex)[1];
+        const actor = getActor(req, res);
         readJsonBody(req, (parseErr, data) => {
             if (parseErr || !data || typeof data !== "object") {
                 return sendJSON(res, 400, {
@@ -878,22 +1199,61 @@ const server = http.createServer((req, res) => {
                 }
 
                 pool.query(
-                    "UPDATE ShoppingListItems SET IsChecked = ? WHERE ItemID = ? AND ShoppingListID = ?",
-                    [data.IsChecked ? 1 : 0, itemId, list.ShoppingListID],
-                    (err, result) => {
-                        if (err) {
+                    `SELECT sli.ItemID, i.Name, sli.Quantity, sli.Unit, sli.IsChecked
+                     FROM ShoppingListItems sli
+                     JOIN Ingredients i ON sli.IngredientID = i.IngredientID
+                     WHERE sli.ItemID = ? AND sli.ShoppingListID = ?`,
+                    [itemId, list.ShoppingListID],
+                    (selErr, rows) => {
+                        if (selErr) {
                             return sendJSON(res, 500, {
                                 error: "Błąd bazy danych",
                             });
                         }
-                        if (result.affectedRows === 0) {
+                        if (rows.length === 0) {
                             return sendJSON(res, 404, {
                                 error: "Nie znaleziono pozycji na liście",
                             });
                         }
-                        return sendJSON(res, 200, {
-                            message: "Zaktualizowano pozycję",
-                        });
+
+                        const prev = rows[0];
+                        pool.query(
+                            "UPDATE ShoppingListItems SET IsChecked = ? WHERE ItemID = ? AND ShoppingListID = ?",
+                            [
+                                data.IsChecked ? 1 : 0,
+                                itemId,
+                                list.ShoppingListID,
+                            ],
+                            (err) => {
+                                if (err) {
+                                    return sendJSON(res, 500, {
+                                        error: "Błąd bazy danych",
+                                    });
+                                }
+                                return recordHistory(
+                                    "ShoppingListItem",
+                                    itemId,
+                                    "UPDATE",
+                                    actor,
+                                    {
+                                        Name: prev.Name,
+                                        Quantity: Number(prev.Quantity),
+                                        Unit: prev.Unit,
+                                        IsChecked: Boolean(prev.IsChecked),
+                                    },
+                                    {
+                                        Name: prev.Name,
+                                        Quantity: Number(prev.Quantity),
+                                        Unit: prev.Unit,
+                                        IsChecked: data.IsChecked,
+                                    },
+                                    () =>
+                                        sendJSON(res, 200, {
+                                            message: "Zaktualizowano pozycję",
+                                        }),
+                                );
+                            },
+                        );
                     },
                 );
             });
@@ -903,6 +1263,7 @@ const server = http.createServer((req, res) => {
 
     if (req.url.match(listItemRegex) && req.method === "DELETE") {
         const itemId = req.url.match(listItemRegex)[1];
+        const actor = getActor(req, res);
         getOrCreateShoppingList(req, res, (listErr, list) => {
             if (listErr) {
                 return sendJSON(res, 500, {
@@ -911,22 +1272,52 @@ const server = http.createServer((req, res) => {
             }
 
             pool.query(
-                "DELETE FROM ShoppingListItems WHERE ItemID = ? AND ShoppingListID = ?",
+                `SELECT sli.ItemID, i.Name, sli.Quantity, sli.Unit, sli.IsChecked
+                 FROM ShoppingListItems sli
+                 JOIN Ingredients i ON sli.IngredientID = i.IngredientID
+                 WHERE sli.ItemID = ? AND sli.ShoppingListID = ?`,
                 [itemId, list.ShoppingListID],
-                (err, result) => {
-                    if (err) {
+                (selErr, rows) => {
+                    if (selErr) {
                         return sendJSON(res, 500, {
                             error: "Błąd bazy danych",
                         });
                     }
-                    if (result.affectedRows === 0) {
+                    if (rows.length === 0) {
                         return sendJSON(res, 404, {
                             error: "Nie znaleziono pozycji na liście",
                         });
                     }
-                    return sendJSON(res, 200, {
-                        message: "Usunięto pozycję z listy",
-                    });
+
+                    const prev = rows[0];
+                    pool.query(
+                        "DELETE FROM ShoppingListItems WHERE ItemID = ? AND ShoppingListID = ?",
+                        [itemId, list.ShoppingListID],
+                        (err) => {
+                            if (err) {
+                                return sendJSON(res, 500, {
+                                    error: "Błąd bazy danych",
+                                });
+                            }
+                            return recordHistory(
+                                "ShoppingListItem",
+                                itemId,
+                                "DELETE",
+                                actor,
+                                {
+                                    Name: prev.Name,
+                                    Quantity: Number(prev.Quantity),
+                                    Unit: prev.Unit,
+                                    IsChecked: Boolean(prev.IsChecked),
+                                },
+                                null,
+                                () =>
+                                    sendJSON(res, 200, {
+                                        message: "Usunięto pozycję z listy",
+                                    }),
+                            );
+                        },
+                    );
                 },
             );
         });

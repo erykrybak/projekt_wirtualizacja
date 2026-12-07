@@ -162,11 +162,16 @@ function showView(viewId) {
     document
         .getElementById("btn-add")
         .classList.toggle("active", viewId === "add-recipe-view");
+    document
+        .getElementById("btn-history")
+        .classList.toggle("active", viewId === "history-view");
 
     if (viewId === "recipes-view") {
         loadRecipes();
     } else if (viewId === "shopping-list-view") {
         loadShoppingList();
+    } else if (viewId === "history-view") {
+        loadAllHistory();
     }
 }
 
@@ -184,7 +189,6 @@ function deleteCurrentRecipe() {
     if (!confirm(`Czy na pewno chcesz usunąć przepis „${title}"?`)) {
         return;
     }
-
     fetch(`/api/recipes/${encodeURIComponent(currentRecipeId)}`, {
         method: "DELETE",
     })
@@ -228,9 +232,85 @@ function addCurrentRecipeToShoppingList() {
         });
 }
 
+function renderHistoryEntries(containerEl, entries, emptyMessage) {
+    if (!Array.isArray(entries) || entries.length === 0) {
+        containerEl.innerHTML = `<li class="shopping-empty">${escapeHtml(emptyMessage)}</li>`;
+        return;
+    }
+
+    const actionLabels = {
+        INSERT: "Dodano",
+        UPDATE: "Zmieniono",
+        DELETE: "Usunięto",
+    };
+
+    const entityLabels = {
+        Recipe: "Przepis",
+        ShoppingListItem: "Lista zakupów",
+    };
+
+    containerEl.innerHTML = entries
+        .map((h) => {
+            const label = actionLabels[h.Action] || h.Action;
+            const entity = entityLabels[h.EntityType] || h.EntityType;
+            const dateStr = new Date(h.ChangedAt).toLocaleString("pl-PL");
+            const oldName = h.OldData && (h.OldData.Title || h.OldData.Name);
+            const newName = h.NewData && (h.NewData.Title || h.NewData.Name);
+
+            let detail = "";
+            if (
+                h.EntityType === "ShoppingListItem" &&
+                h.Action === "UPDATE" &&
+                h.OldData &&
+                h.NewData &&
+                h.OldData.IsChecked !== h.NewData.IsChecked
+            ) {
+                detail = ` — „${escapeHtml(newName)}” (${h.NewData.IsChecked ? "odhaczono" : "odznaczono"})`;
+            } else if (
+                h.Action === "UPDATE" &&
+                oldName &&
+                newName &&
+                oldName !== newName
+            ) {
+                detail = ` — „${escapeHtml(oldName)}” → „${escapeHtml(newName)}”`;
+            } else if (newName || oldName) {
+                detail = ` — „${escapeHtml(newName || oldName)}”`;
+            }
+
+            return `<li class="shopping-item"><span class="shopping-name"><strong>[${escapeHtml(entity)} #${escapeHtml(String(h.EntityID))}] ${escapeHtml(label)}</strong>${detail} • kto: <strong>${escapeHtml(h.ChangedBy)}</strong></span><span class="shopping-qty">${escapeHtml(dateStr)}</span></li>`;
+        })
+        .join("");
+}
+
+function loadAllHistory() {
+    const historyEl = document.getElementById("global-history-list");
+    historyEl.innerHTML =
+        '<li class="shopping-empty">Ładowanie historii...</li>';
+
+    fetch("/api/history")
+        .then(async (res) => {
+            const data = await res.json().catch(() => []);
+            if (!res.ok) {
+                throw new Error(data.error || "Błąd pobierania historii");
+            }
+            return data;
+        })
+        .then((entries) => {
+            renderHistoryEntries(
+                historyEl,
+                entries,
+                "Brak zapisanych zmian w historii.",
+            );
+        })
+        .catch((err) => {
+            historyEl.innerHTML = `<li class="shopping-empty">${escapeHtml(err.message)}</li>`;
+        });
+}
+
 function openRecipe(recipe) {
     currentRecipeId = recipe.RecipeID;
     setMessage("detail-feedback", "", "");
+    document.getElementById("edit-recipe-form").classList.add("hidden");
     document.getElementById("detail-title").textContent = recipe.Title;
     const contentEl = document.getElementById("detail-content");
     contentEl.innerHTML = "<p>Ładowanie przepisu...</p>";
@@ -323,7 +403,9 @@ function renderShoppingList(items) {
                 `/api/shopping-list/items/${encodeURIComponent(item.ItemID)}`,
                 {
                     method: "PATCH",
-                    headers: { "Content-Type": "application/json" },
+                    headers: {
+                        "Content-Type": "application/json",
+                    },
                     body: JSON.stringify({ IsChecked: nextChecked }),
                 },
             ).catch(() => {});
@@ -450,6 +532,50 @@ document
     .getElementById("btn-delete-recipe")
     .addEventListener("click", deleteCurrentRecipe);
 
+document.getElementById("btn-edit-recipe").addEventListener("click", () => {
+    const form = document.getElementById("edit-recipe-form");
+    document.getElementById("edit-title").value =
+        document.getElementById("detail-title").textContent || "";
+    document.getElementById("edit-content").value =
+        document.getElementById("detail-content").innerText || "";
+    form.classList.toggle("hidden");
+});
+
+document.getElementById("btn-cancel-edit").addEventListener("click", () => {
+    document.getElementById("edit-recipe-form").classList.add("hidden");
+});
+
+document.getElementById("edit-recipe-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (!currentRecipeId) return;
+
+    const Title = document.getElementById("edit-title").value.trim();
+    const Content = document.getElementById("edit-content").value.trim();
+
+    fetch(`/api/recipes/${encodeURIComponent(currentRecipeId)}`, {
+        method: "PUT",
+        headers: {
+            "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ Title, Content }),
+    })
+        .then(async (res) => {
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                throw new Error(data.error || "Nie udało się zapisać zmian");
+            }
+            openRecipe({ RecipeID: currentRecipeId, Title });
+            setMessage(
+                "detail-feedback",
+                data.message || "Zaktualizowano przepis",
+                "ok",
+            );
+        })
+        .catch((err) => {
+            setMessage("detail-feedback", err.message, "error");
+        });
+});
+
 document
     .getElementById("btn-add-ingredient-row")
     .addEventListener("click", () => addIngredientRow("", "", "g"));
@@ -464,7 +590,9 @@ document
 
         fetch("/api/shopping-list/items", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: {
+                "Content-Type": "application/json",
+            },
             body: JSON.stringify({ Name, Quantity, Unit }),
         })
             .then(async (res) => {
@@ -514,10 +642,11 @@ document
                 Unit: typeof row._getUnit === "function" ? row._getUnit() : "",
             }))
             .filter((item) => item.Name !== "" || item.Quantity !== "");
-
         fetch("/api/recipes", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: {
+                "Content-Type": "application/json",
+            },
             body: JSON.stringify({ Title, Content, Ingredients }),
         })
             .then(async (res) => {
