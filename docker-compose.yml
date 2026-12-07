@@ -39,9 +39,9 @@ services:
             - db-network
             - monitoring-network
         environment:
-            DB_USER: ${DB_USER}
-            DB_PASSWORD: ${DB_PASS}
-            DB_NAME: ${DB_NAME}
+            DB_USER: ${DB_USER:-mysql}
+            DB_PASSWORD: ${DB_PASS:-ZAQ!2wsx}
+            DB_NAME: ${DB_NAME:-projekt}
             DB_HOST: database
             REDIS_HOST: redis
             REDIS_PORT: "6379"
@@ -64,9 +64,9 @@ services:
         networks:
             - db-network
         environment:
-            MYSQL_USER: ${DB_USER}
-            MYSQL_PASSWORD: ${DB_PASS}
-            MYSQL_DATABASE: ${DB_NAME}
+            MYSQL_USER: ${DB_USER:-mysql}
+            MYSQL_PASSWORD: ${DB_PASS:-ZAQ!2wsx}
+            MYSQL_DATABASE: ${DB_NAME:-projekt}
             MYSQL_RANDOM_ROOT_PASSWORD: "yes"
             LANG: C.UTF-8
             LC_ALL: C.UTF-8
@@ -105,7 +105,7 @@ services:
         expose:
             - "3000"
         environment:
-            GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD}
+            GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-ZAQ!2wsx}
             GF_SERVER_ROOT_URL: "%(protocol)s://%(domain)s:8080/grafana/"
             GF_SERVER_SERVE_FROM_SUB_PATH: "true"
         volumes:
